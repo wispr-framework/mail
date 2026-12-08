@@ -1,0 +1,15 @@
+{
+    "name": "wispr/mail",
+    "description": "A mail port for Wispr: log transport in development, Symfony Mailer when you need real SMTP.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.6",
+        "symfony/mailer": "^8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Wispr\\Mail\\": "src/"
+        }
+    }
+}
