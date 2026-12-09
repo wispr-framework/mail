@@ -11,5 +11,8 @@
         "psr-4": {
             "Wispr\\Mail\\": "src/"
         }
-    }
+    },
+    "bin": [
+        "bin/mailbox.php"
+    ]
 }
