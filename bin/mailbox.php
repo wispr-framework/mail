@@ -6,8 +6,10 @@ declare(strict_types=1);
 /**
  * The mailbox viewer: Mailpit's job, without Mailpit.
  *
- *   php packages/mail/bin/mailbox.php                      list the messages
- *   php packages/mail/bin/mailbox.php --serve 8025         the same, in a browser
+ *   php vendor/bin/mailbox.php                          list the messages
+ *   php vendor/bin/mailbox.php --serve 8025              the same, in a browser
+ *   php vendor/bin/mailbox.php --serve 8025 --host 0.0.0.0   reachable from another
+ *                                                       machine on your network
  *
  * It reads the directory the Mailbox transport writes to (var/mail by default)
  * and serves it over HTTP with no dependency, no SMTP port and no second
@@ -46,15 +48,27 @@ $read = static function (string $directory): array {
 
 if (($arguments[0] ?? '') === '--serve') {
     $port = (int) ($arguments[1] ?? 8025);
+    $host = '127.0.0.1';
 
-    $server = stream_socket_server('tcp://127.0.0.1:' . $port, $errno, $error);
+    foreach ($arguments as $index => $argument) {
+        if ($argument === '--host' && isset($arguments[$index + 1])) {
+            $host = (string) $arguments[$index + 1];
+        }
+    }
+
+    $server = stream_socket_server('tcp://' . $host . ':' . $port, $errno, $error);
 
     if ($server === false) {
-        fwrite(STDERR, "Cannot listen on 127.0.0.1:{$port}: {$error}\n");
+        fwrite(STDERR, "Cannot listen on {$host}:{$port}: {$error}.\n");
+
+        if (str_contains($error, 'in use')) {
+            fwrite(STDERR, "Another process already owns that port — pick another: --serve 8030\n");
+        }
+
         exit(1);
     }
 
-    echo "Mailbox on http://127.0.0.1:{$port} — reading {$directory}\n";
+    echo "Mailbox on http://{$host}:{$port} — reading {$directory}\n";
     echo "Ctrl-C to stop.\n";
 
     while (true) {
@@ -119,7 +133,7 @@ function render(string $path, array $messages, string $directory): string
                 . '<h1>' . h((string) $message['subject']) . '</h1>'
                 . '<dl><dt>To</dt><dd>' . h((string) $message['to']) . '</dd>'
                 . '<dt>From</dt><dd>' . h((string) $message['from']) . '</dd>'
-                . '<dt>Date</dt><dd>' . h((string) $message['date']) . '</dd></dl>';
+                . '<dt>Date</dt><dd>' . h(when($message)) . '</dd></dl>';
 
             foreach ($message['links'] as $link) {
                 $body .= '<p class="link"><a href="' . h((string) $link) . '">' . h((string) $link) . '</a></p>';
@@ -137,7 +151,8 @@ function render(string $path, array $messages, string $directory): string
         return page($title, $body);
     }
 
-    $body = '<h1>Inbox <span class="count">' . count($messages) . '</span></h1>';
+    $body = '<meta http-equiv="refresh" content="5">'
+        . '<h1>Inbox <span class="count">' . count($messages) . '</span></h1>';
 
     if ($messages === []) {
         $body .= '<p class="meta">Empty.</p>';
@@ -147,10 +162,28 @@ function render(string $path, array $messages, string $directory): string
         $body .= '<a class="item" href="/' . h((string) $message['id']) . '">'
             . '<span class="subject">' . h((string) $message['subject']) . '</span>'
             . '<span class="to">' . h((string) $message['to']) . '</span>'
-            . '<span class="date">' . h(substr((string) $message['id'], 9, 8)) . '</span></a>';
+            . '<span class="date">' . h(when($message)) . '</span></a>';
     }
 
     return page($title, $body);
+}
+
+/**
+ * The date a person can read.
+ *
+ * The `date` header is RFC 2822; it is converted to the machine's timezone
+ * because the message was written in UTC and a developer wants their own clock.
+ */
+function when(array $message): string
+{
+    $raw = (string) ($message['date'] ?? '');
+    $parsed = DateTimeImmutable::createFromFormat(DATE_RFC2822, $raw);
+
+    if ($parsed === false) {
+        return $raw;
+    }
+
+    return $parsed->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('d/m H:i');
 }
 
 function h(string $text): string
