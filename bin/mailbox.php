@@ -68,8 +68,13 @@ if (($arguments[0] ?? '') === '--serve') {
         exit(1);
     }
 
-    echo "Mailbox on http://{$host}:{$port} — reading {$directory}\n";
-    echo "Ctrl-C to stop.\n";
+    // Only the launcher speaks. Under `php -S` this same file runs as the router
+    // for every request, and a banner there becomes response body — which is why
+    // no header could be sent afterwards.
+    if (PHP_SAPI !== 'cli-server') {
+        echo "Mailbox on http://{$host}:{$port} — reading {$directory}\n";
+        echo "Ctrl-C to stop.\n";
+    }
 
     while (true) {
         $client = @stream_socket_accept($server, -1);
@@ -81,8 +86,31 @@ if (($arguments[0] ?? '') === '--serve') {
         $request = (string) fgets($client, 2048);
         $path = '/';
 
+        $target = '/';
+
         if (preg_match('#^GET\s+(\S+)#', $request, $match) === 1) {
-            $path = (string) parse_url($match[1], PHP_URL_PATH);
+            $target = (string) $match[1];
+        }
+
+        $path = (string) parse_url($target, PHP_URL_PATH);
+        $query = [];
+        parse_str((string) parse_url($target, PHP_URL_QUERY), $query);
+
+        // This server writes the response by hand, so a redirect is a written
+        // status line — header() would only warn, after the banner already went out.
+        if (str_starts_with($path, '/delete')) {
+            $id = (string) ($query['id'] ?? '');
+
+            if (preg_match('#^[A-Za-z0-9-]+$#', $id) === 1) {
+                foreach (['.json', '.eml', '.read'] as $suffix) {
+                    @unlink($directory . '/' . $id . $suffix);
+                }
+            }
+
+            fwrite($client, "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            fclose($client);
+
+            continue;
         }
 
         $messages = $read($directory);
@@ -129,11 +157,14 @@ function render(string $path, array $messages, string $directory): string
             }
 
             $title = (string) $message['subject'];
-            $body = '<p><a href="/">&larr; all messages</a></p>'
+            markRead($directory, (string) $message['id']);
+
+            $body = '<p><a href="/">&larr; all messages</a> &nbsp; '
+                . '<a href="/delete?id=' . h((string) $message['id']) . '" style="color:#c0392b">Delete</a></p>'
                 . '<h1>' . h((string) $message['subject']) . '</h1>'
-                . '<dl><dt>To</dt><dd>' . h((string) $message['to']) . '</dd>'
-                . '<dt>From</dt><dd>' . h((string) $message['from']) . '</dd>'
-                . '<dt>Date</dt><dd>' . h(when($message)) . '</dd></dl>';
+                . '<dl><dt>From</dt><dd>' . h((string) $message['from']) . '</dd>'
+                . '<dt>To</dt><dd>' . h((string) $message['to']) . '</dd>'
+                . '<dt>Date</dt><dd>' . h(when($message, true)) . '</dd></dl>';
 
             foreach ($message['links'] as $link) {
                 $body .= '<p class="link"><a href="' . h((string) $link) . '">' . h((string) $link) . '</a></p>';
@@ -151,18 +182,39 @@ function render(string $path, array $messages, string $directory): string
         return page($title, $body);
     }
 
+    $unread = 0;
+
+    foreach ($messages as $message) {
+        if (!isRead($directory, (string) $message['id'])) {
+            $unread++;
+        }
+    }
+
     $body = '<meta http-equiv="refresh" content="5">'
-        . '<h1>Inbox <span class="count">' . count($messages) . '</span></h1>';
+        . '<h1>Inbox <span class="count">' . count($messages) . '</span>'
+        . ($unread > 0 ? ' <span class="unread">' . $unread . ' unread</span>' : '')
+        . '</h1>';
 
     if ($messages === []) {
         $body .= '<p class="meta">Empty.</p>';
     }
 
     foreach ($messages as $message) {
-        $body .= '<a class="item" href="/' . h((string) $message['id']) . '">'
-            . '<span class="subject">' . h((string) $message['subject']) . '</span>'
-            . '<span class="to">' . h((string) $message['to']) . '</span>'
-            . '<span class="date">' . h(when($message)) . '</span></a>';
+        $read = isRead($directory, (string) $message['id']);
+        $weight = $read ? '400' : '700';
+
+        $body .= '<div style="display:flex;gap:12px;align-items:baseline;'
+            . 'padding:8px 0;border-bottom:1px solid #eee">'
+            . '<a href="/' . h((string) $message['id']) . '" style="flex:1;text-decoration:none;color:inherit">'
+            . '<span style="font-weight:' . $weight . '">' . h((string) $message['subject']) . '</span>'
+            . '<span style="display:block;font-size:12px;color:#666;font-weight:400">'
+            . 'From ' . h((string) $message['from']) . ' &middot; To ' . h((string) $message['to'])
+            . '</span></a>'
+            . '<span style="font-size:12px;color:#666;white-space:nowrap;font-weight:400">'
+            . h(when($message)) . '</span>'
+            . '<a href="/delete?id=' . h((string) $message['id']) . '" '
+            . 'style="font-size:12px;color:#c0392b;text-decoration:none;font-weight:400" '
+            . 'onclick="return confirm(&quot;Delete this message?&quot;)">Delete</a></div>';
     }
 
     return page($title, $body);
@@ -174,16 +226,47 @@ function render(string $path, array $messages, string $directory): string
  * The `date` header is RFC 2822; it is converted to the machine's timezone
  * because the message was written in UTC and a developer wants their own clock.
  */
-function when(array $message): string
+function when(array $message, bool $long = false): string
 {
+    $zone = new DateTimeZone(date_default_timezone_get());
     $raw = (string) ($message['date'] ?? '');
-    $parsed = DateTimeImmutable::createFromFormat(DATE_RFC2822, $raw);
+    $parsed = $raw === '' ? false : DateTimeImmutable::createFromFormat(DATE_RFC2822, $raw);
 
-    if ($parsed === false) {
-        return $raw;
+    // Older messages were written with a bare `His-random` stamp. The date is
+    // still in the id, so it is read from there rather than shown as gibberish.
+    if ($parsed === false && preg_match('~^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})~', (string) ($message['id'] ?? ''), $m) === 1) {
+        $parsed = new DateTimeImmutable(
+            sprintf('%s-%s-%s %s:%s:%s', $m[1], $m[2], $m[3], $m[4], $m[5], $m[6]),
+            new DateTimeZone('UTC'),
+        );
     }
 
-    return $parsed->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('d/m H:i');
+    if ($parsed === false) {
+        return $raw === '' ? 'unknown date' : $raw;
+    }
+
+    $local = $parsed->setTimezone($zone);
+
+    return $long
+        ? $local->format('D j M Y, H:i:s T')
+        : $local->format('j M, H:i T');
+}
+
+function readMarker(string $directory, string $id): string
+{
+    return $directory . '/' . $id . '.read';
+}
+
+function isRead(string $directory, string $id): bool
+{
+    return is_file(readMarker($directory, $id));
+}
+
+function markRead(string $directory, string $id): void
+{
+    if (preg_match('~^[A-Za-z0-9-]+$~', $id) === 1 && !is_file(readMarker($directory, $id))) {
+        @file_put_contents(readMarker($directory, $id), (string) time());
+    }
 }
 
 function h(string $text): string
