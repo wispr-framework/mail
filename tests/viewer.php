@@ -160,6 +160,19 @@ check('the deleted message leaves the list', str_contains($after, 'A cast-iron p
 fetch($base . '/delete?id=' . urlencode('../etc/passwd'));
 check('a traversal attempt deletes nothing', is_file($directory . '/20261211-091500-bbbbbb.json'));
 
+/* ------------------------------------------------------------ emptier la boîte -- */
+
+// Emptying asks on a page, not in a javascript: popup — and the question itself must not
+// delete anything, or a click one pixel off takes the whole mailbox.
+$ask = fetch($base . '/delete-all');
+check('delete-all asks first', $ask['status'] === 200 && str_contains($ask['body'], 'Delete everything'), (string) $ask['status']);
+check('and the question deletes nothing', is_file($directory . '/20261211-091500-bbbbbb.json'));
+check('no popup is asked for', str_contains($ask['body'], 'confirm(') === false);
+
+$emptied = fetch($base . '/delete-all?yes=1');
+check('the second click answers 303', $emptied['status'] === 303, (string) $emptied['status']);
+check('and the mailbox is empty', (glob($directory . '/*.json') ?: []) === []);
+
 printf("\n%d passed, %d failed\n", $passed, $failed);
 
 /* ----------------------------------------------------------------- cleanup -- */

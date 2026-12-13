@@ -98,7 +98,20 @@ if (($arguments[0] ?? '') === '--serve') {
 
         // This server writes the response by hand, so a redirect is a written
         // status line — header() would only warn, after the banner already went out.
-        if (str_starts_with($path, '/delete')) {
+        if ($path === '/delete-all' && ($query['yes'] ?? '') === '1') {
+            foreach (glob($directory . '/*.{json,eml,read}', GLOB_BRACE) ?: [] as $file) {
+                @unlink($file);
+            }
+
+            fwrite($client, "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            fclose($client);
+
+            continue;
+        }
+
+        // Exactly /delete: a prefix match swallowed /delete-all and redirected it to the
+        // list, so the confirmation page never appeared.
+        if ($path === '/delete') {
             $id = (string) ($query['id'] ?? '');
 
             if (preg_match('#^[A-Za-z0-9-]+$#', $id) === 1) {
@@ -150,6 +163,17 @@ function render(string $path, array $messages, string $directory): string
     $title = 'Mailbox';
     $body = '';
 
+    // Emptying the mailbox asks on a page, not in a window: a click one pixel off should
+    // never delete a hundred messages, and a javascript: confirm is a popup to dismiss.
+    if ($path === '/delete-all') {
+        $count = count($messages);
+
+        return page('Empty the mailbox', '<h1>Delete all ' . $count . ' message' . ($count === 1 ? '' : 's') . '?</h1>'
+            . '<p>Every message in the mailbox goes, and nothing keeps a copy.</p>'
+            . '<p style="margin-top:1.5rem"><a href="/delete-all?yes=1" style="color:#c0392b;font-weight:700">'
+            . 'Delete everything</a> &nbsp;&middot;&nbsp; <a href="/">Keep them</a></p>');
+    }
+
     if ($path !== '/' && preg_match('#^/([A-Za-z0-9-]+)$#', $path, $match) === 1) {
         foreach ($messages as $message) {
             if ($message['id'] !== $match[1]) {
@@ -193,6 +217,7 @@ function render(string $path, array $messages, string $directory): string
     $body = '<meta http-equiv="refresh" content="5">'
         . '<h1>Inbox <span class="count">' . count($messages) . '</span>'
         . ($unread > 0 ? ' <span class="unread">' . $unread . ' unread</span>' : '')
+        . ($messages === [] ? '' : ' <a class="count" href="/delete-all" style="color:#c0392b">delete all</a>')
         . '</h1>';
 
     if ($messages === []) {
@@ -213,8 +238,7 @@ function render(string $path, array $messages, string $directory): string
             . '<span style="font-size:12px;color:#666;white-space:nowrap;font-weight:400">'
             . h(when($message)) . '</span>'
             . '<a href="/delete?id=' . h((string) $message['id']) . '" '
-            . 'style="font-size:12px;color:#c0392b;text-decoration:none;font-weight:400" '
-            . 'onclick="return confirm(&quot;Delete this message?&quot;)">Delete</a></div>';
+            . 'style="font-size:12px;color:#c0392b;text-decoration:none;font-weight:400">Delete</a></div>';
     }
 
     return page($title, $body);
