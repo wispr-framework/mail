@@ -27,7 +27,7 @@ final class Symfony implements Mailer
     private const TRANSPORT = 'Symfony\\Component\\Mailer\\Transport';
 
     /** The message object it sends; our Message is a port value, not an Email. */
-    private const EMAIL = 'Symfony\\Component\\Mailer\\Email';
+    private const EMAIL = 'Symfony\\Component\\Mime\\Email';
 
     /** @var \Closure(Message): void */
     private readonly \Closure $send;
